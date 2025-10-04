@@ -16,6 +16,15 @@ import pandas as pd
 
 
 def download_and_unzip_spam_data(url, zip_path, extracted_path, data_file_path):
+    """
+    Downloads and unzips the spam dataset.
+
+    Args:
+        url (str): The URL of the dataset zip file.
+        zip_path (str or Path): The path to save the downloaded zip file.
+        extracted_path (str or Path): The directory to extract the files to.
+        data_file_path (str or Path): The final path of the data file.
+    """
     if data_file_path.exists():
         print(f"{data_file_path} already exists. Skipping download and extraction.")
         return
@@ -36,6 +45,15 @@ def download_and_unzip_spam_data(url, zip_path, extracted_path, data_file_path):
 
 
 def create_balanced_dataset(df):
+    """
+    Creates a balanced dataset by downsampling the majority class.
+
+    Args:
+        df (pd.DataFrame): The input DataFrame with 'Label' and 'Text' columns.
+
+    Returns:
+        pd.DataFrame: A new DataFrame with a balanced number of 'spam' and 'ham' samples.
+    """
 
     # Count the instances of "spam"
     num_spam = df[df["Label"] == "spam"].shape[0]
@@ -50,6 +68,18 @@ def create_balanced_dataset(df):
 
 
 def random_split(df, train_frac, validation_frac):
+    """
+    Splits a DataFrame into training, validation, and test sets.
+
+    Args:
+        df (pd.DataFrame): The DataFrame to split.
+        train_frac (float): The fraction of the data to use for the training set.
+        validation_frac (float): The fraction of the data to use for the validation set.
+
+    Returns:
+        (pd.DataFrame, pd.DataFrame, pd.DataFrame): A tuple containing the
+        training, validation, and test DataFrames.
+    """
     # Shuffle the entire DataFrame
     df = df.sample(frac=1, random_state=123).reset_index(drop=True)
 
@@ -66,7 +96,29 @@ def random_split(df, train_frac, validation_frac):
 
 
 class SpamDataset(Dataset):
+    """
+    A PyTorch Dataset for spam classification.
+
+    This dataset reads a CSV file, tokenizes the text, and prepares it for
+    training a classifier. It handles padding and truncation of sequences.
+
+    Attributes:
+        data (pd.DataFrame): The DataFrame containing the dataset.
+        encoded_texts (list of list of int): A list of tokenized and padded texts.
+        max_length (int): The maximum length of the sequences.
+    """
     def __init__(self, csv_file, tokenizer, max_length=None, pad_token_id=50256):
+        """
+        Initializes the SpamDataset.
+
+        Args:
+            csv_file (str or Path): The path to the CSV file.
+            tokenizer: The tokenizer to use for encoding the text.
+            max_length (int, optional): The maximum sequence length. If None, it
+                is determined by the longest sequence in the dataset. Defaults to None.
+            pad_token_id (int, optional): The ID of the padding token.
+                Defaults to 50256.
+        """
         self.data = pd.read_csv(csv_file)
 
         # Pre-tokenize texts
@@ -91,6 +143,16 @@ class SpamDataset(Dataset):
         ]
 
     def __getitem__(self, index):
+        """
+        Retrieves a sample from the dataset at the specified index.
+
+        Args:
+            index (int): The index of the sample to retrieve.
+
+        Returns:
+            (torch.Tensor, torch.Tensor): A tuple containing the encoded text
+            and its label.
+        """
         encoded = self.encoded_texts[index]
         label = self.data.iloc[index]["Label"]
         return (
@@ -99,9 +161,21 @@ class SpamDataset(Dataset):
         )
 
     def __len__(self):
+        """
+        Returns the total number of samples in the dataset.
+
+        Returns:
+            int: The number of samples.
+        """
         return len(self.data)
 
     def _longest_encoded_length(self):
+        """
+        Calculates the length of the longest encoded sequence in the dataset.
+
+        Returns:
+            int: The maximum sequence length.
+        """
         max_length = 0
         for encoded_text in self.encoded_texts:
             encoded_length = len(encoded_text)
@@ -114,6 +188,19 @@ class SpamDataset(Dataset):
 
 
 def calc_accuracy_loader(data_loader, model, device, num_batches=None):
+    """
+    Calculates the accuracy of a model on a given data loader.
+
+    Args:
+        data_loader (DataLoader): The DataLoader to evaluate.
+        model (nn.Module): The model to evaluate.
+        device (torch.device): The device to run the evaluation on.
+        num_batches (int, optional): The number of batches to evaluate. If None,
+            all batches are used. Defaults to None.
+
+    Returns:
+        float: The accuracy of the model.
+    """
     model.eval()
     correct_predictions, num_examples = 0, 0
 
@@ -137,6 +224,18 @@ def calc_accuracy_loader(data_loader, model, device, num_batches=None):
 
 
 def calc_loss_batch(input_batch, target_batch, model, device):
+    """
+    Calculates the loss for a single batch of data.
+
+    Args:
+        input_batch (torch.Tensor): The input tensor for the batch.
+        target_batch (torch.Tensor): The target tensor for the batch.
+        model (nn.Module): The model to use for the forward pass.
+        device (torch.device): The device to run the computation on.
+
+    Returns:
+        torch.Tensor: The calculated loss for the batch.
+    """
     input_batch, target_batch = input_batch.to(device), target_batch.to(device)
     logits = model(input_batch)[:, -1, :]  # Logits of last output token
     loss = torch.nn.functional.cross_entropy(logits, target_batch)
@@ -144,6 +243,19 @@ def calc_loss_batch(input_batch, target_batch, model, device):
 
 
 def calc_loss_loader(data_loader, model, device, num_batches=None):
+    """
+    Calculates the average loss over a data loader.
+
+    Args:
+        data_loader (DataLoader): The DataLoader to calculate the loss for.
+        model (nn.Module): The model to use for the forward pass.
+        device (torch.device): The device to run the computation on.
+        num_batches (int, optional): The number of batches to use for calculation.
+            If None, all batches are used. Defaults to None.
+
+    Returns:
+        float: The average loss over the specified number of batches.
+    """
     total_loss = 0.
     if len(data_loader) == 0:
         return float("nan")
@@ -163,6 +275,20 @@ def calc_loss_loader(data_loader, model, device, num_batches=None):
 
 
 def evaluate_model(model, train_loader, val_loader, device, eval_iter):
+    """
+    Evaluates the model on the training and validation sets.
+
+    Args:
+        model (nn.Module): The model to evaluate.
+        train_loader (DataLoader): The DataLoader for the training set.
+        val_loader (DataLoader): The DataLoader for the validation set.
+        device (torch.device): The device to run the evaluation on.
+        eval_iter (int): The number of batches to use for evaluation.
+
+    Returns:
+        (float, float): A tuple containing the average training loss and
+        validation loss.
+    """
     model.eval()
     with torch.no_grad():
         train_loss = calc_loss_loader(train_loader, model, device, num_batches=eval_iter)
@@ -173,6 +299,24 @@ def evaluate_model(model, train_loader, val_loader, device, eval_iter):
 
 def train_classifier_simple(model, train_loader, val_loader, optimizer, device, num_epochs,
                             eval_freq, eval_iter):
+    """
+    A simple training loop for a text classifier.
+
+    Args:
+        model (nn.Module): The model to train.
+        train_loader (DataLoader): The DataLoader for the training set.
+        val_loader (DataLoader): The DataLoader for the validation set.
+        optimizer (torch.optim.Optimizer): The optimizer for training.
+        device (torch.device): The device to train on.
+        num_epochs (int): The number of epochs to train for.
+        eval_freq (int): The frequency (in steps) to evaluate the model.
+        eval_iter (int): The number of batches to use for evaluation.
+
+    Returns:
+        (list, list, list, list, int): A tuple containing lists of training
+        losses, validation losses, training accuracies, validation accuracies,
+        and the total number of examples seen.
+    """
     # Initialize lists to track losses and examples seen
     train_losses, val_losses, train_accs, val_accs = [], [], [], []
     examples_seen, global_step = 0, -1
@@ -210,6 +354,18 @@ def train_classifier_simple(model, train_loader, val_loader, optimizer, device, 
 
 
 def plot_values(epochs_seen, examples_seen, train_values, val_values, label="loss"):
+    """
+    Plots training and validation values against epochs and examples seen.
+
+    Args:
+        epochs_seen (list): A list of epoch numbers for the x-axis.
+        examples_seen (list): A list of the number of examples seen for the
+            secondary x-axis.
+        train_values (list): The training values to plot.
+        val_values (list): The validation values to plot.
+        label (str, optional): The label for the y-axis and the plot title.
+            Defaults to "loss".
+    """
     fig, ax1 = plt.subplots(figsize=(5, 3))
 
     # Plot training and validation loss against epochs
@@ -230,6 +386,22 @@ def plot_values(epochs_seen, examples_seen, train_values, val_values, label="los
 
 
 def classify_review(text, model, tokenizer, device, max_length=None, pad_token_id=50256):
+    """
+    Classifies a single text review as 'spam' or 'not spam'.
+
+    Args:
+        text (str): The text of the review to classify.
+        model (nn.Module): The trained classification model.
+        tokenizer: The tokenizer for encoding the text.
+        device (torch.device): The device to run the inference on.
+        max_length (int, optional): The maximum sequence length for padding and
+            truncation. Defaults to None.
+        pad_token_id (int, optional): The ID of the padding token.
+            Defaults to 50256.
+
+    Returns:
+        str: The classification result, either "spam" or "not spam".
+    """
     model.eval()
 
     # Prepare inputs to the model

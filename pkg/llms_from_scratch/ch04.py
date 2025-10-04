@@ -9,13 +9,39 @@ import torch.nn as nn
 
 
 class LayerNorm(nn.Module):
+    """
+    A custom Layer Normalization module.
+
+    This module normalizes the features of an input tensor and applies a learnable
+    affine transformation.
+
+    Attributes:
+        eps (float): A small value added to the denominator for numerical stability.
+        scale (nn.Parameter): The learnable scale parameter.
+        shift (nn.Parameter): The learnable shift parameter.
+    """
     def __init__(self, emb_dim):
+        """
+        Initializes the LayerNorm module.
+
+        Args:
+            emb_dim (int): The dimensionality of the embedding.
+        """
         super().__init__()
         self.eps = 1e-5
         self.scale = nn.Parameter(torch.ones(emb_dim))
         self.shift = nn.Parameter(torch.zeros(emb_dim))
 
     def forward(self, x):
+        """
+        Performs the forward pass of the Layer Normalization.
+
+        Args:
+            x (torch.Tensor): The input tensor.
+
+        Returns:
+            torch.Tensor: The normalized and transformed tensor.
+        """
         mean = x.mean(dim=-1, keepdim=True)
         var = x.var(dim=-1, keepdim=True, unbiased=False)
         norm_x = (x - mean) / torch.sqrt(var + self.eps)
@@ -23,10 +49,26 @@ class LayerNorm(nn.Module):
 
 
 class GELU(nn.Module):
+    """
+    An implementation of the GELU (Gaussian Error Linear Unit) activation function.
+
+    This class provides a custom implementation of the GELU activation function,
+    which is commonly used in Transformer models.
+    """
     def __init__(self):
+        """Initializes the GELU module."""
         super().__init__()
 
     def forward(self, x):
+        """
+        Performs the forward pass of the GELU activation.
+
+        Args:
+            x (torch.Tensor): The input tensor.
+
+        Returns:
+            torch.Tensor: The tensor after applying the GELU activation.
+        """
         return 0.5 * x * (1 + torch.tanh(
             torch.sqrt(torch.tensor(2.0 / torch.pi)) *
             (x + 0.044715 * torch.pow(x, 3))
@@ -34,7 +76,23 @@ class GELU(nn.Module):
 
 
 class FeedForward(nn.Module):
+    """
+    A standard feed-forward network for Transformer blocks.
+
+    This module consists of two linear layers with a GELU activation in between,
+    as is typical in Transformer architectures.
+
+    Attributes:
+        layers (nn.Sequential): The sequential container for the feed-forward layers.
+    """
     def __init__(self, cfg):
+        """
+        Initializes the FeedForward module.
+
+        Args:
+            cfg (dict): A configuration dictionary containing model parameters such as
+                `emb_dim`.
+        """
         super().__init__()
         self.layers = nn.Sequential(
             nn.Linear(cfg["emb_dim"], 4 * cfg["emb_dim"]),
@@ -43,11 +101,40 @@ class FeedForward(nn.Module):
         )
 
     def forward(self, x):
+        """
+        Performs the forward pass of the feed-forward network.
+
+        Args:
+            x (torch.Tensor): The input tensor.
+
+        Returns:
+            torch.Tensor: The output tensor.
+        """
         return self.layers(x)
 
 
 class TransformerBlock(nn.Module):
+    """
+    A single Transformer block.
+
+    This block consists of a multi-head self-attention layer followed by a
+    feed-forward network. Layer normalization and residual connections are
+    applied around each of these two sub-layers.
+
+    Attributes:
+        att (MultiHeadAttention): The multi-head attention module.
+        ff (FeedForward): The feed-forward network module.
+        norm1 (LayerNorm): The first layer normalization module.
+        norm2 (LayerNorm): The second layer normalization module.
+        drop_resid (nn.Dropout): The dropout layer for the residual connections.
+    """
     def __init__(self, cfg):
+        """
+        Initializes the TransformerBlock module.
+
+        Args:
+            cfg (dict): A configuration dictionary containing model parameters.
+        """
         super().__init__()
         self.att = MultiHeadAttention(
             d_in=cfg["emb_dim"],
@@ -62,6 +149,15 @@ class TransformerBlock(nn.Module):
         self.drop_resid = nn.Dropout(cfg["drop_rate"])
 
     def forward(self, x):
+        """
+        Performs the forward pass of the Transformer block.
+
+        Args:
+            x (torch.Tensor): The input tensor.
+
+        Returns:
+            torch.Tensor: The output tensor.
+        """
         # Shortcut connection for attention block
         shortcut = x
         x = self.norm1(x)
@@ -80,7 +176,27 @@ class TransformerBlock(nn.Module):
 
 
 class GPTModel(nn.Module):
+    """
+    A GPT (Generative Pre-trained Transformer) model.
+
+    This model consists of an embedding layer, a stack of Transformer blocks,
+    and a final output layer.
+
+    Attributes:
+        tok_emb (nn.Embedding): The token embedding layer.
+        pos_emb (nn.Embedding): The positional embedding layer.
+        drop_emb (nn.Dropout): The dropout layer for embeddings.
+        trf_blocks (nn.Sequential): The sequential container for the Transformer blocks.
+        final_norm (LayerNorm): The final layer normalization module.
+        out_head (nn.Linear): The output linear layer.
+    """
     def __init__(self, cfg):
+        """
+        Initializes the GPTModel module.
+
+        Args:
+            cfg (dict): A configuration dictionary containing model parameters.
+        """
         super().__init__()
         self.tok_emb = nn.Embedding(cfg["vocab_size"], cfg["emb_dim"])
         self.pos_emb = nn.Embedding(cfg["context_length"], cfg["emb_dim"])
@@ -93,6 +209,15 @@ class GPTModel(nn.Module):
         self.out_head = nn.Linear(cfg["emb_dim"], cfg["vocab_size"], bias=False)
 
     def forward(self, in_idx):
+        """
+        Performs the forward pass of the GPT model.
+
+        Args:
+            in_idx (torch.Tensor): The input tensor of token indices.
+
+        Returns:
+            torch.Tensor: The output logits over the vocabulary.
+        """
         batch_size, seq_len = in_idx.shape
         tok_embeds = self.tok_emb(in_idx)
         pos_embeds = self.pos_emb(torch.arange(seq_len, device=in_idx.device))
@@ -105,6 +230,22 @@ class GPTModel(nn.Module):
 
 
 def generate_text_simple(model, idx, max_new_tokens, context_size):
+    """
+    Generates text using a trained GPT model.
+
+    This function generates `max_new_tokens` tokens of text by iteratively
+    predicting the next token based on the current context.
+
+    Args:
+        model (GPTModel): The trained GPT model.
+        idx (torch.Tensor): The initial context, as a tensor of token indices.
+        max_new_tokens (int): The maximum number of new tokens to generate.
+        context_size (int): The size of the context window for the model.
+
+    Returns:
+        torch.Tensor: The generated sequence of token indices, including the
+            initial context.
+    """
     # idx is (B, T) array of indices in the current context
     for _ in range(max_new_tokens):
 
@@ -135,7 +276,23 @@ def generate_text_simple(model, idx, max_new_tokens, context_size):
 
 
 class FeedForwardFast(nn.Module):
+    """
+    A faster version of the feed-forward network using PyTorch's optimized GELU.
+
+    This module is similar to `FeedForward` but uses `nn.GELU(approximate="tanh")`
+    for potentially better performance.
+
+    Attributes:
+        layers (nn.Sequential): The sequential container for the feed-forward layers.
+    """
     def __init__(self, cfg):
+        """
+        Initializes the FeedForwardFast module.
+
+        Args:
+            cfg (dict): A configuration dictionary containing model parameters such as
+                `emb_dim`.
+        """
         super().__init__()
         self.layers = nn.Sequential(
             nn.Linear(cfg["emb_dim"], 4 * cfg["emb_dim"]),
@@ -144,11 +301,39 @@ class FeedForwardFast(nn.Module):
         )
 
     def forward(self, x):
+        """
+        Performs the forward pass of the fast feed-forward network.
+
+        Args:
+            x (torch.Tensor): The input tensor.
+
+        Returns:
+            torch.Tensor: The output tensor.
+        """
         return self.layers(x)
 
 
 class TransformerBlockFast(nn.Module):
+    """
+    A faster version of the Transformer block using optimized components.
+
+    This block uses `PyTorchMultiHeadAttention` and `FeedForwardFast` for
+    improved performance.
+
+    Attributes:
+        att (PyTorchMultiHeadAttention): The optimized multi-head attention module.
+        ff (FeedForwardFast): The fast feed-forward network module.
+        norm1 (nn.LayerNorm): The first layer normalization module.
+        norm2 (nn.LayerNorm): The second layer normalization module.
+        drop_shortcut (nn.Dropout): The dropout layer for the residual connections.
+    """
     def __init__(self, cfg):
+        """
+        Initializes the TransformerBlockFast module.
+
+        Args:
+            cfg (dict): A configuration dictionary containing model parameters.
+        """
         super().__init__()
         self.att = PyTorchMultiHeadAttention(
             d_in=cfg["emb_dim"],
@@ -162,6 +347,15 @@ class TransformerBlockFast(nn.Module):
         self.drop_shortcut = nn.Dropout(cfg["drop_rate"])
 
     def forward(self, x):
+        """
+        Performs the forward pass of the fast Transformer block.
+
+        Args:
+            x (torch.Tensor): The input tensor.
+
+        Returns:
+            torch.Tensor: The output tensor.
+        """
         # Shortcut connection for attention block
         shortcut = x
         x = self.norm1(x)
@@ -192,8 +386,22 @@ class GPTModelFast(nn.Module):
     2. Uses PyTorch's built-in GELU instead of a custom implementation.
     3. Uses PyTorch's scaled_dot_product_attention instead of a custom MultiHeadAttention.
     4. Automatically enables FlashAttention on compatible GPUs.
+
+    Attributes:
+        tok_emb (nn.Embedding): The token embedding layer.
+        pos_emb (nn.Embedding): The positional embedding layer.
+        drop_emb (nn.Dropout): The dropout layer for embeddings.
+        trf_blocks (nn.Sequential): The sequential container for the Transformer blocks.
+        final_norm (nn.LayerNorm): The final layer normalization module.
+        out_head (nn.Linear): The output linear layer.
     """
     def __init__(self, cfg):
+        """
+        Initializes the GPTModelFast module.
+
+        Args:
+            cfg (dict): A configuration dictionary containing model parameters.
+        """
         super().__init__()
         self.tok_emb = nn.Embedding(cfg["vocab_size"], cfg["emb_dim"])
         self.pos_emb = nn.Embedding(cfg["context_length"], cfg["emb_dim"])
@@ -206,6 +414,15 @@ class GPTModelFast(nn.Module):
         self.out_head = nn.Linear(cfg["emb_dim"], cfg["vocab_size"], bias=False)
 
     def forward(self, in_idx):
+        """
+        Performs the forward pass of the fast GPT model.
+
+        Args:
+            in_idx (torch.Tensor): The input tensor of token indices.
+
+        Returns:
+            torch.Tensor: The output logits over the vocabulary.
+        """
         batch_size, seq_len = in_idx.shape
         tok_embeds = self.tok_emb(in_idx)
         pos_embeds = self.pos_emb(torch.arange(seq_len, device=in_idx.device))

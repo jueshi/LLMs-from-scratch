@@ -14,6 +14,16 @@ from torch.utils.data import Dataset
 
 
 def download_and_load_file(file_path, url):
+    """
+    Downloads a file from a URL if it doesn't exist and loads it as JSON.
+
+    Args:
+        file_path (str or Path): The local path to save the file.
+        url (str): The URL to download the file from.
+
+    Returns:
+        dict: The loaded JSON data.
+    """
 
     if not os.path.exists(file_path):
         with urllib.request.urlopen(url) as response:
@@ -33,6 +43,15 @@ def download_and_load_file(file_path, url):
 
 
 def format_input(entry):
+    """
+    Formats an instruction-following entry into a standardized prompt format.
+
+    Args:
+        entry (dict): A dictionary containing 'instruction' and an optional 'input'.
+
+    Returns:
+        str: The formatted prompt string.
+    """
     instruction_text = (
         f"Below is an instruction that describes a task. "
         f"Write a response that appropriately completes the request."
@@ -45,7 +64,25 @@ def format_input(entry):
 
 
 class InstructionDataset(Dataset):
+    """
+    A PyTorch Dataset for instruction-following data.
+
+    This dataset takes a list of instruction entries, formats them, and tokenizes
+    them for use in a language model.
+
+    Attributes:
+        data (list of dict): The raw dataset, a list of dictionary entries.
+        encoded_texts (list of list of int): A list of tokenized texts.
+    """
     def __init__(self, data, tokenizer):
+        """
+        Initializes the InstructionDataset.
+
+        Args:
+            data (list of dict): The dataset, where each item is a dictionary
+                with 'instruction', 'input', and 'output' keys.
+            tokenizer: The tokenizer to use for encoding the text.
+        """
         self.data = data
 
         # Pre-tokenize texts
@@ -59,9 +96,24 @@ class InstructionDataset(Dataset):
             )
 
     def __getitem__(self, index):
+        """
+        Retrieves a tokenized sample from the dataset at the specified index.
+
+        Args:
+            index (int): The index of the sample to retrieve.
+
+        Returns:
+            list of int: The tokenized sample.
+        """
         return self.encoded_texts[index]
 
     def __len__(self):
+        """
+        Returns the total number of samples in the dataset.
+
+        Returns:
+            int: The number of samples.
+        """
         return len(self.data)
 
 
@@ -70,6 +122,20 @@ def custom_collate_draft_1(
     pad_token_id=50256,
     device="cpu"
 ):
+    """
+    A draft collate function for creating input tensors. (Not for general use)
+
+    This function pads sequences in a batch to the same length and creates an
+    input tensor. It is a draft version and is superseded by later versions.
+
+    Args:
+        batch (list of list of int): A batch of tokenized sequences.
+        pad_token_id (int, optional): The ID of the padding token. Defaults to 50256.
+        device (str, optional): The device to move the tensor to. Defaults to "cpu".
+
+    Returns:
+        torch.Tensor: A tensor of padded input sequences.
+    """
     # Find the longest sequence in the batch
     # and increase the max length by +1, which will add one extra
     # padding token below
@@ -103,6 +169,20 @@ def custom_collate_draft_2(
     pad_token_id=50256,
     device="cpu"
 ):
+    """
+    A second draft collate function creating input and target tensors. (Not for general use)
+
+    This function pads sequences and creates both input and target tensors, where
+    targets are shifted by one position. It's a draft version.
+
+    Args:
+        batch (list of list of int): A batch of tokenized sequences.
+        pad_token_id (int, optional): The ID of the padding token. Defaults to 50256.
+        device (str, optional): The device to move the tensors to. Defaults to "cpu".
+
+    Returns:
+        (torch.Tensor, torch.Tensor): A tuple of input and target tensors.
+    """
     # Find the longest sequence in the batch
     batch_max_length = max(len(item)+1 for item in batch)
 
@@ -136,6 +216,24 @@ def custom_collate_fn(
     allowed_max_length=None,
     device="cpu"
 ):
+    """
+    A custom collate function for preparing batches for instruction finetuning.
+
+    This function pads sequences, creates input and target tensors, masks padding
+    tokens in the targets, and optionally truncates sequences to a maximum length.
+
+    Args:
+        batch (list of list of int): A batch of tokenized sequences.
+        pad_token_id (int, optional): The ID of the padding token. Defaults to 50256.
+        ignore_index (int, optional): The value to use for masked tokens in the
+            targets. Defaults to -100.
+        allowed_max_length (int, optional): The maximum allowed sequence length.
+            If specified, sequences are truncated. Defaults to None.
+        device (str, optional): The device to move the tensors to. Defaults to "cpu".
+
+    Returns:
+        (torch.Tensor, torch.Tensor): A tuple of input and target tensors.
+    """
     # Find the longest sequence in the batch
     batch_max_length = max(len(item)+1 for item in batch)
 
@@ -176,6 +274,15 @@ def custom_collate_fn(
 
 
 def check_if_running(process_name):
+    """
+    Checks if a process with a given name is currently running.
+
+    Args:
+        process_name (str): The name of the process to check for.
+
+    Returns:
+        bool: True if a process with the specified name is found, False otherwise.
+    """
     running = False
     for proc in psutil.process_iter(["name"]):
         if process_name in proc.info["name"]:
@@ -189,6 +296,18 @@ def query_model(
     model="llama3",
     url="http://localhost:11434/api/chat"
 ):
+    """
+    Queries a local language model API (e.g., Ollama) with a given prompt.
+
+    Args:
+        prompt (str): The prompt to send to the model.
+        model (str, optional): The name of the model to query. Defaults to "llama3".
+        url (str, optional): The URL of the chat API endpoint.
+            Defaults to "http://localhost:11434/api/chat".
+
+    Returns:
+        str: The content of the model's response.
+    """
     # Create the data payload as a dictionary
     data = {
         "model": model,
@@ -228,6 +347,20 @@ def query_model(
 
 
 def generate_model_scores(json_data, json_key, model="llama3"):
+    """
+    Generates scores for model responses using another model as a judge.
+
+    Args:
+        json_data (list of dict): A list of data entries, each containing the
+            input, correct output, and the model's response.
+        json_key (str): The key in the dictionary that holds the model's response
+            to be scored.
+        model (str, optional): The name of the judge model to use for scoring.
+            Defaults to "llama3".
+
+    Returns:
+        list of int: A list of integer scores from 0 to 100.
+    """
     scores = []
     for entry in tqdm(json_data, desc="Scoring entries"):
         prompt = (

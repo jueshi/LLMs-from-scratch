@@ -80,6 +80,20 @@ You can alternatively view this and other files on GitHub at [https://github.com
 | Appendix E: Parameter-efficient Finetuning with LoRA       | - [appendix-E.ipynb](appendix-E/01_main-chapter-code/appendix-E.ipynb)                                                          | [./appendix-E](./appendix-E) |
 
 <br>
+
+## Code Structure and Documentation
+
+This repository is organized by chapters corresponding to the book. Each chapter's code, primarily in the form of Jupyter notebooks, can be found in the respective `chXX/` or `appendix-X/` directories.
+
+A reusable Python package, `llms_from_scratch`, is located in the `pkg/` directory. This package contains the core components and utilities developed throughout the book, refactored into installable modules.
+
+The code within the `llms_from_scratch` package has been thoroughly documented with Google-style Python docstrings. Developers can inspect the purpose, parameters, and return values of functions and classes directly within their development environment. For example, you can use Python's built-in `help()` function or standard IDE features to view the documentation for any module:
+
+```python
+from llms_from_scratch import ch04
+help(ch04.GPTModel)
+```
+
 &nbsp;
 
 The mental model below summarizes the contents covered in this book.

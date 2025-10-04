@@ -9,6 +9,28 @@ import torch
 
 
 def generate_text_simple(model, idx, max_new_tokens, context_size=None, use_cache=True):
+    """
+    Generates text sequentially for a batch of inputs, with an option for KV caching.
+
+    This function supports batched text generation. It iteratively predicts the
+    next token for each sequence in the batch and appends it. It can operate
+    with or without a Key-Value (KV) cache for efficiency.
+
+    Args:
+        model (nn.Module): The language model to use for generation. Must have a
+            `cfg` attribute with model configuration and support batched inference.
+        idx (torch.Tensor): The initial batch of context sequences of token indices.
+            Shape: (batch_size, sequence_length).
+        max_new_tokens (int): The maximum number of new tokens to generate for each sequence.
+        context_size (int, optional): The context size of the model. If None,
+            it's inferred from `model.cfg["context_length"]`. Defaults to None.
+        use_cache (bool, optional): Whether to use the KV cache for faster
+            generation. Defaults to True.
+
+    Returns:
+        torch.Tensor: The generated sequences of token indices for the entire batch,
+            including the initial context.
+    """
     model.eval()
     ctx_len = context_size or model.cfg["context_length"]
     batch_size = idx.size(0)

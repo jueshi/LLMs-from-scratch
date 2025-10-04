@@ -51,7 +51,28 @@ LLAMA32_CONFIG_3B = {
 
 
 class Llama3Model(nn.Module):
+    """
+    A Llama-3-like model composed of transformer blocks.
+
+    This model implements the core architecture of a Llama-3-like model, including
+    token embeddings, a series of transformer blocks, and an output head.
+
+    Attributes:
+        tok_emb (nn.Embedding): The token embedding layer.
+        trf_blocks (nn.ModuleList): A list of transformer blocks.
+        final_norm (nn.RMSNorm): The final root mean square normalization layer.
+        out_head (nn.Linear): The output linear layer.
+        cos (torch.Tensor): The precomputed cosine values for RoPE.
+        sin (torch.Tensor): The precomputed sine values for RoPE.
+        cfg (dict): The model configuration dictionary.
+    """
     def __init__(self, cfg):
+        """
+        Initializes the Llama3Model.
+
+        Args:
+            cfg (dict): A configuration dictionary containing model parameters.
+        """
         super().__init__()
 
         # Main model parameters
@@ -76,6 +97,15 @@ class Llama3Model(nn.Module):
         self.cfg = cfg
 
     def forward(self, in_idx):
+        """
+        Performs the forward pass of the Llama-3 model.
+
+        Args:
+            in_idx (torch.Tensor): The input tensor of token indices.
+
+        Returns:
+            torch.Tensor: The output logits over the vocabulary.
+        """
         tok_embeds = self.tok_emb(in_idx)
         x = tok_embeds
 
@@ -90,7 +120,25 @@ class Llama3Model(nn.Module):
 
 
 class TransformerBlock(nn.Module):
+    """
+    A single transformer block for the Llama-3 model.
+
+    This block consists of a grouped-query attention layer and a feed-forward
+    network, with RMS normalization and residual connections.
+
+    Attributes:
+        att (GroupedQueryAttention): The grouped-query attention module.
+        ff (FeedForward): The feed-forward network module.
+        norm1 (nn.RMSNorm): The first RMS normalization layer.
+        norm2 (nn.RMSNorm): The second RMS normalization layer.
+    """
     def __init__(self, cfg):
+        """
+        Initializes the TransformerBlock.
+
+        Args:
+            cfg (dict): A configuration dictionary containing model parameters.
+        """
         super().__init__()
         self.att = GroupedQueryAttention(
             d_in=cfg["emb_dim"],
@@ -104,6 +152,18 @@ class TransformerBlock(nn.Module):
         self.norm2 = nn.RMSNorm(cfg["emb_dim"], eps=1e-5, dtype=cfg["dtype"])
 
     def forward(self, x, mask, cos, sin):
+        """
+        Performs the forward pass of the transformer block.
+
+        Args:
+            x (torch.Tensor): The input tensor.
+            mask (torch.Tensor): The causal attention mask.
+            cos (torch.Tensor): The cosine values for RoPE.
+            sin (torch.Tensor): The sine values for RoPE.
+
+        Returns:
+            torch.Tensor: The output tensor from the transformer block.
+        """
         # Shortcut connection for attention block
         shortcut = x
         x = self.norm1(x)
@@ -120,13 +180,38 @@ class TransformerBlock(nn.Module):
 
 
 class FeedForward(nn.Module):
+    """
+    The feed-forward network for the Llama-3 transformer block.
+
+    This module uses SwiGLU activation.
+
+    Attributes:
+        fc1 (nn.Linear): The first linear layer.
+        fc2 (nn.Linear): The second linear layer (for the gate).
+        fc3 (nn.Linear): The third linear layer (the output projection).
+    """
     def __init__(self, cfg):
+        """
+        Initializes the FeedForward network.
+
+        Args:
+            cfg (dict): A configuration dictionary containing model parameters.
+        """
         super().__init__()
         self.fc1 = nn.Linear(cfg["emb_dim"], cfg["hidden_dim"], dtype=cfg["dtype"], bias=False)
         self.fc2 = nn.Linear(cfg["emb_dim"], cfg["hidden_dim"], dtype=cfg["dtype"], bias=False)
         self.fc3 = nn.Linear(cfg["hidden_dim"], cfg["emb_dim"], dtype=cfg["dtype"], bias=False)
 
     def forward(self, x):
+        """
+        Performs the forward pass of the feed-forward network.
+
+        Args:
+            x (torch.Tensor): The input tensor.
+
+        Returns:
+            torch.Tensor: The output tensor.
+        """
         x_fc1 = self.fc1(x)
         x_fc2 = self.fc2(x)
         x = nn.functional.silu(x_fc1) * x_fc2
@@ -134,9 +219,36 @@ class FeedForward(nn.Module):
 
 
 class GroupedQueryAttention(nn.Module):
+    """
+    A grouped-query attention module.
+
+    This module implements grouped-query attention, where key and value heads are
+    shared across multiple query heads to reduce computational cost.
+
+    Attributes:
+        d_out (int): The output dimension.
+        num_heads (int): The number of query heads.
+        head_dim (int): The dimension of each head.
+        W_key (nn.Linear): The weight matrix for keys.
+        W_value (nn.Linear): The weight matrix for values.
+        num_kv_groups (int): The number of key-value head groups.
+        group_size (int): The number of query heads per key-value group.
+        W_query (nn.Linear): The weight matrix for queries.
+        out_proj (nn.Linear): The output projection layer.
+    """
     def __init__(
             self, d_in, d_out, num_heads, num_kv_groups, dtype=None
     ):
+        """
+        Initializes the GroupedQueryAttention module.
+
+        Args:
+            d_in (int): The input dimension.
+            d_out (int): The output dimension.
+            num_heads (int): The number of query heads.
+            num_kv_groups (int): The number of key-value head groups.
+            dtype (torch.dtype, optional): The data type for the weights.
+        """
         super().__init__()
         assert d_out % num_heads == 0, "d_out must be divisible by num_heads"
         assert num_heads % num_kv_groups == 0, "num_heads must be divisible by num_kv_groups"
@@ -154,6 +266,18 @@ class GroupedQueryAttention(nn.Module):
         self.out_proj = nn.Linear(d_out, d_out, bias=False, dtype=dtype)
 
     def forward(self, x, mask, cos, sin):
+        """
+        Performs the forward pass of the grouped-query attention.
+
+        Args:
+            x (torch.Tensor): The input tensor.
+            mask (torch.Tensor): The causal attention mask.
+            cos (torch.Tensor): The cosine values for RoPE.
+            sin (torch.Tensor): The sine values for RoPE.
+
+        Returns:
+            torch.Tensor: The output context vector.
+        """
         b, num_tokens, d_in = x.shape
 
         queries = self.W_query(x)  # Shape: (b, num_tokens, d_out)
@@ -258,6 +382,20 @@ class GroupedQueryAttention(nn.Module):
 
 
 def compute_rope_params(head_dim, theta_base=10_000, context_length=4096, freq_config=None, dtype=torch.float32):
+    """
+    Computes the Rotary Positional Embedding (RoPE) parameters (cosine and sine).
+
+    Args:
+        head_dim (int): The dimension of each attention head.
+        theta_base (float, optional): The base for the theta calculation.
+        context_length (int, optional): The maximum context length.
+        freq_config (dict, optional): A dictionary for frequency scaling.
+        dtype (torch.dtype, optional): The data type for the parameters.
+
+    Returns:
+        (torch.Tensor, torch.Tensor): A tuple containing the cosine and sine
+        parameter tensors.
+    """
     assert head_dim % 2 == 0, "Embedding dimension must be even"
 
     # Compute the inverse frequencies
@@ -303,6 +441,18 @@ def compute_rope_params(head_dim, theta_base=10_000, context_length=4096, freq_c
 
 
 def apply_rope(x, cos, sin):
+    """
+    Applies Rotary Positional Embedding (RoPE) to the input tensor.
+
+    Args:
+        x (torch.Tensor): The input tensor of shape
+            (batch_size, num_heads, seq_len, head_dim).
+        cos (torch.Tensor): The precomputed cosine values.
+        sin (torch.Tensor): The precomputed sine values.
+
+    Returns:
+        torch.Tensor: The tensor with RoPE applied.
+    """
     # x: (batch_size, num_heads, seq_len, head_dim)
     batch_size, num_heads, seq_len, head_dim = x.shape
     assert head_dim % 2 == 0, "Head dimension must be even"
@@ -329,8 +479,23 @@ def apply_rope(x, cos, sin):
 
 
 class Llama3Tokenizer:
-    """Thin wrapper around tiktoken that keeps track of Llama-3 special IDs."""
+    """
+    A thin wrapper around tiktoken that handles Llama-3 specific special tokens.
+
+    Attributes:
+        special (dict): A dictionary mapping special token strings to their IDs.
+        model (tiktoken.Encoding): The underlying tiktoken encoder.
+    """
     def __init__(self, model_path):
+        """
+        Initializes the Llama3Tokenizer.
+
+        Args:
+            model_path (str): The path to the tiktoken model file.
+
+        Raises:
+            FileNotFoundError: If the model_path does not exist.
+        """
         if not os.path.isfile(model_path):
             raise FileNotFoundError(model_path)
 
@@ -362,6 +527,17 @@ class Llama3Tokenizer:
         )
 
     def encode(self, text, bos=False, eos=False, **kwargs):
+        """
+        Encodes a string into a list of token IDs.
+
+        Args:
+            text (str): The text to encode.
+            bos (bool, optional): Whether to add the beginning-of-sequence token.
+            eos (bool, optional): Whether to add the end-of-sequence token.
+
+        Returns:
+            list of int: The list of token IDs.
+        """
         ids = ([self.special["<|begin_of_text|>"]] if bos else []) \
               + self.model.encode(text)
         if eos:
@@ -369,13 +545,36 @@ class Llama3Tokenizer:
         return ids
 
     def decode(self, ids):
+        """
+        Decodes a list of token IDs into a string.
+
+        Args:
+            ids (list of int): The list of token IDs to decode.
+
+        Returns:
+            str: The decoded text.
+        """
         return self.model.decode(ids)
 
 
 class ChatFormat:
+    """
+    A class to format chat messages according to the Llama-3 chat template.
+
+    Attributes:
+        tok (Llama3Tokenizer): The tokenizer instance.
+        default_system (str): The default system message to use if none is provided.
+    """
 
     def __init__(self, tokenizer: Llama3Tokenizer, *,
                  default_system="You are a helpful assistant."):
+        """
+        Initializes the ChatFormat.
+
+        Args:
+            tokenizer (Llama3Tokenizer): The tokenizer to use for encoding.
+            default_system (str, optional): The default system message.
+        """
         self.tok = tokenizer
         self.default_system = default_system
 
@@ -389,6 +588,19 @@ class ChatFormat:
         )
 
     def encode(self, user_message, system_message=None, allowed_special=None):
+        """
+        Encodes a user message and an optional system message into the Llama-3 chat format.
+
+        Args:
+            user_message (str): The user's message.
+            system_message (str, optional): The system message. If None, the
+                default system message is used.
+            allowed_special (set, optional): A set of special tokens that are
+                allowed to be encoded.
+
+        Returns:
+            list of int: The encoded chat message as a list of token IDs.
+        """
         sys_msg = system_message if system_message is not None else self.default_system
 
         ids = [self.tok.special["<|begin_of_text|>"]]
@@ -409,10 +621,29 @@ class ChatFormat:
         return ids
 
     def decode(self, ids):
+        """
+        Decodes a list of token IDs into a string.
+
+        Args:
+            ids (list of int): The list of token IDs to decode.
+
+        Returns:
+            str: The decoded text.
+        """
         return self.tok.decode(ids)
 
 
 def clean_text(text, header_end="assistant<|end_header_id|>\n\n"):
+    """
+    Cleans the generated text by removing the prompt and header.
+
+    Args:
+        text (str): The text to clean.
+        header_end (str, optional): The string that marks the end of the header.
+
+    Returns:
+        str: The cleaned text.
+    """
     # Find the index of the first occurrence of "<|end_header_id|>"
     index = text.find(header_end)
 
@@ -430,11 +661,34 @@ def clean_text(text, header_end="assistant<|end_header_id|>\n\n"):
 
 class GroupedQueryAttentionFast(nn.Module):
     """
-    Drop-in replacement for GroupedQueryAttention but using PyTorch's
-    scaled_dot_product_attention, which uses FlashAttention if run
-    on an Ampere GPU (like A100) or newer and uses float16/bfloat16 or lower.
+    A faster implementation of GroupedQueryAttention using PyTorch's
+    `scaled_dot_product_attention`.
+
+    This class is a drop-in replacement that leverages FlashAttention on compatible
+    hardware for improved performance.
+
+    Attributes:
+        d_out (int): The output dimension.
+        num_heads (int): The number of query heads.
+        head_dim (int): The dimension of each head.
+        num_kv_groups (int): The number of key-value head groups.
+        group_size (int): The number of query heads per key-value group.
+        W_key (nn.Linear): The weight matrix for keys.
+        W_value (nn.Linear): The weight matrix for values.
+        W_query (nn.Linear): The weight matrix for queries.
+        out_proj (nn.Linear): The output projection layer.
     """
     def __init__(self, d_in, d_out, num_heads, num_kv_groups, dtype=None):
+        """
+        Initializes the GroupedQueryAttentionFast module.
+
+        Args:
+            d_in (int): The input dimension.
+            d_out (int): The output dimension.
+            num_heads (int): The number of query heads.
+            num_kv_groups (int): The number of key-value head groups.
+            dtype (torch.dtype, optional): The data type for the weights.
+        """
         super().__init__()
         assert d_out % num_heads == 0, "d_out must be divisible by num_heads"
         assert num_heads % num_kv_groups == 0, "num_heads must be divisible by num_kv_groups"
@@ -451,6 +705,17 @@ class GroupedQueryAttentionFast(nn.Module):
         self.out_proj = nn.Linear(d_out, d_out, bias=False, dtype=dtype)
 
     def forward(self, x, cos, sin):
+        """
+        Performs the forward pass of the fast grouped-query attention.
+
+        Args:
+            x (torch.Tensor): The input tensor.
+            cos (torch.Tensor): The cosine values for RoPE.
+            sin (torch.Tensor): The sine values for RoPE.
+
+        Returns:
+            torch.Tensor: The output context vector.
+        """
         b, num_tokens, _ = x.shape
 
         # Project to queries, keys, values
@@ -479,10 +744,21 @@ class GroupedQueryAttentionFast(nn.Module):
 
 class TransformerBlockFast(nn.Module):
     """
-    Same as original TransformerBlock but uses
-    GroupedQueryAttentionFast instead of GroupedQueryAttention.
+    A faster version of the TransformerBlock that uses `GroupedQueryAttentionFast`.
+
+    Attributes:
+        att (GroupedQueryAttentionFast): The fast grouped-query attention module.
+        ff (FeedForward): The feed-forward network module.
+        norm1 (nn.RMSNorm): The first RMS normalization layer.
+        norm2 (nn.RMSNorm): The second RMS normalization layer.
     """
     def __init__(self, cfg):
+        """
+        Initializes the TransformerBlockFast.
+
+        Args:
+            cfg (dict): A configuration dictionary containing model parameters.
+        """
         super().__init__()
         self.att = GroupedQueryAttentionFast(
             d_in=cfg["emb_dim"],
@@ -496,6 +772,17 @@ class TransformerBlockFast(nn.Module):
         self.norm2 = nn.RMSNorm(cfg["emb_dim"], eps=1e-5, dtype=cfg["dtype"])
 
     def forward(self, x, cos, sin):
+        """
+        Performs the forward pass of the fast transformer block.
+
+        Args:
+            x (torch.Tensor): The input tensor.
+            cos (torch.Tensor): The cosine values for RoPE.
+            sin (torch.Tensor): The sine values for RoPE.
+
+        Returns:
+            torch.Tensor: The output tensor from the transformer block.
+        """
         # Shortcut connection for attention block
         shortcut = x
         x = self.norm1(x)
@@ -513,11 +800,27 @@ class TransformerBlockFast(nn.Module):
 
 class Llama3ModelFast(nn.Module):
     """
-    Same as original Llama3Model but uses TransformerBlockFast
-    instead of TransformerBlock, which in turn uses
-    GroupedQueryAttentionFast instead of GroupedQueryAttention.
+    A faster version of the Llama3Model that uses `TransformerBlockFast`.
+
+    This model is optimized for speed by leveraging more efficient attention
+    mechanisms.
+
+    Attributes:
+        tok_emb (nn.Embedding): The token embedding layer.
+        trf_blocks (nn.ModuleList): A list of fast transformer blocks.
+        final_norm (nn.RMSNorm): The final RMS normalization layer.
+        out_head (nn.Linear): The output linear layer.
+        cos (torch.Tensor): The precomputed cosine values for RoPE.
+        sin (torch.Tensor): The precomputed sine values for RoPE.
+        cfg (dict): The model configuration dictionary.
     """
     def __init__(self, cfg):
+        """
+        Initializes the Llama3ModelFast.
+
+        Args:
+            cfg (dict): A configuration dictionary containing model parameters.
+        """
         super().__init__()
 
         # Main model parameters
@@ -541,6 +844,15 @@ class Llama3ModelFast(nn.Module):
         self.cfg = cfg
 
     def forward(self, in_idx):
+        """
+        Performs the forward pass of the fast Llama-3 model.
+
+        Args:
+            in_idx (torch.Tensor): The input tensor of token indices.
+
+        Returns:
+            torch.Tensor: The output logits over the vocabulary.
+        """
         tok_embeds = self.tok_emb(in_idx)
         x = tok_embeds
 
@@ -552,6 +864,20 @@ class Llama3ModelFast(nn.Module):
 
 
 def assign(left, right, tensor_name="unknown"):
+    """
+    Assigns the values of the `right` tensor to the `left` tensor with error checking.
+
+    Args:
+        left (torch.Tensor): The tensor to be assigned to.
+        right (torch.Tensor or np.ndarray): The tensor whose values are to be assigned.
+        tensor_name (str, optional): The name of the tensor for error messages.
+
+    Returns:
+        torch.Tensor: The modified `left` tensor.
+
+    Raises:
+        ValueError: If the shapes of the left and right tensors do not match.
+    """
     if left.shape != right.shape:
         raise ValueError(f"Shape mismatch in tensor '{tensor_name}'. Left: {left.shape}, Right: {right.shape}")
 
@@ -565,6 +891,16 @@ def assign(left, right, tensor_name="unknown"):
 
 
 def load_weights_into_llama(model, param_config, params):
+    """
+    Loads pre-trained Llama-3 weights into a model instance.
+
+    Args:
+        model (Llama3Model or Llama3ModelFast): The model to load weights into.
+        param_config (dict): A dictionary containing model configuration parameters
+            like the number of layers.
+        params (dict): A dictionary containing the pre-trained weights, keyed by
+            their original tensor names.
+    """
 
     model.tok_emb.weight = assign(model.tok_emb.weight, params["model.embed_tokens.weight"], "model.embed_tokens.weight")
 

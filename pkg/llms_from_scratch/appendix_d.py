@@ -10,6 +10,20 @@ import torch
 
 
 def find_highest_gradient(model):
+    """
+    Finds the highest gradient value across all model parameters.
+
+    This function iterates through all parameters of a model and finds the
+    maximum absolute gradient value. This can be useful for debugging and
+    monitoring the training process.
+
+    Args:
+        model (torch.nn.Module): The model to inspect.
+
+    Returns:
+        float or None: The maximum gradient value found, or None if no gradients
+                       are present.
+    """
     max_grad = None
     for param in model.parameters():
         if param.grad is not None:
@@ -23,6 +37,35 @@ def find_highest_gradient(model):
 def train_model(model, train_loader, val_loader, optimizer, device,
                 n_epochs, eval_freq, eval_iter, start_context, tokenizer,
                 warmup_steps, initial_lr=3e-05, min_lr=1e-6, orig_book_version=False):
+    """
+    Trains a language model with a learning rate scheduler and gradient clipping.
+
+    This function implements a training loop with a linear warmup followed by
+    cosine annealing for the learning rate. It also includes gradient clipping
+    to prevent exploding gradients.
+
+    Args:
+        model (torch.nn.Module): The model to be trained.
+        train_loader (torch.utils.data.DataLoader): The DataLoader for the training set.
+        val_loader (torch.utils.data.DataLoader): The DataLoader for the validation set.
+        optimizer (torch.optim.Optimizer): The optimizer to use for training.
+        device (torch.device): The device to train the model on.
+        n_epochs (int): The number of epochs to train for.
+        eval_freq (int): The frequency (in steps) at which to evaluate the model.
+        eval_iter (int): The number of batches to use for evaluation.
+        start_context (str): The starting context for generating sample text.
+        tokenizer: The tokenizer to use for encoding and decoding text.
+        warmup_steps (int): The number of warmup steps for the learning rate scheduler.
+        initial_lr (float, optional): The initial learning rate for the warmup phase.
+        min_lr (float, optional): The minimum learning rate for the cosine annealing phase.
+        orig_book_version (bool, optional): A flag to use the original book's logic
+            for gradient clipping, which had a minor off-by-one issue.
+
+    Returns:
+        (list, list, list, list): A tuple containing lists of training losses,
+        validation losses, tokens seen at each evaluation, and learning rates
+        over the training process.
+    """
 
     train_losses, val_losses, track_tokens_seen, track_lrs = [], [], [], []
     tokens_seen, global_step = 0, -1
