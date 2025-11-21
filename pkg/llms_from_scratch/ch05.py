@@ -17,6 +17,28 @@ from tqdm import tqdm
 
 
 def generate(model, idx, max_new_tokens, context_size, temperature=0.0, top_k=None, eos_id=None):
+    """
+    Generates text using a model with temperature and top-k sampling.
+
+    This function extends the simple text generation by incorporating temperature
+    scaling and top-k sampling to control the randomness and diversity of the
+    generated text.
+
+    Args:
+        model (nn.Module): The language model to use for generation.
+        idx (torch.Tensor): The initial context sequence of token indices.
+        max_new_tokens (int): The maximum number of new tokens to generate.
+        context_size (int): The context size of the model.
+        temperature (float, optional): The temperature for scaling logits. A higher
+            temperature results in more random outputs. Defaults to 0.0 (greedy).
+        top_k (int, optional): If specified, only the top_k most likely tokens
+            are considered for sampling. Defaults to None.
+        eos_id (int, optional): The end-of-sequence token ID. If specified,
+            generation stops when this token is produced. Defaults to None.
+
+    Returns:
+        torch.Tensor: The generated sequence of token indices.
+    """
 
     # For-loop is the same as before: Get logits, and only focus on last time step
     for _ in range(max_new_tokens):
@@ -61,6 +83,28 @@ def generate(model, idx, max_new_tokens, context_size, temperature=0.0, top_k=No
 
 def train_model_simple(model, train_loader, val_loader, optimizer, device, num_epochs,
                        eval_freq, eval_iter, start_context, tokenizer):
+    """
+    A simple training loop for a language model.
+
+    This function trains the model for a specified number of epochs, evaluates it
+    periodically, and prints sample generated text.
+
+    Args:
+        model (nn.Module): The model to be trained.
+        train_loader (DataLoader): The DataLoader for the training set.
+        val_loader (DataLoader): The DataLoader for the validation set.
+        optimizer (torch.optim.Optimizer): The optimizer to use for training.
+        device (torch.device): The device to train the model on.
+        num_epochs (int): The number of epochs to train for.
+        eval_freq (int): The frequency (in steps) at which to evaluate the model.
+        eval_iter (int): The number of batches to use for evaluation.
+        start_context (str): The starting context for generating sample text.
+        tokenizer: The tokenizer to use for encoding and decoding text.
+
+    Returns:
+        (list, list, list): A tuple containing lists of training losses,
+        validation losses, and the number of tokens seen at each evaluation.
+    """
     # Initialize lists to track losses and tokens seen
     train_losses, val_losses, track_tokens_seen = [], [], []
     tokens_seen, global_step = 0, -1
@@ -96,6 +140,20 @@ def train_model_simple(model, train_loader, val_loader, optimizer, device, num_e
 
 
 def evaluate_model(model, train_loader, val_loader, device, eval_iter):
+    """
+    Evaluates the model on the training and validation sets.
+
+    Args:
+        model (nn.Module): The model to evaluate.
+        train_loader (DataLoader): The DataLoader for the training set.
+        val_loader (DataLoader): The DataLoader for the validation set.
+        device (torch.device): The device to run the evaluation on.
+        eval_iter (int): The number of batches to use for evaluation.
+
+    Returns:
+        (float, float): A tuple containing the average training loss and
+        validation loss.
+    """
     model.eval()
     with torch.no_grad():
         train_loss = calc_loss_loader(train_loader, model, device, num_batches=eval_iter)
@@ -105,6 +163,15 @@ def evaluate_model(model, train_loader, val_loader, device, eval_iter):
 
 
 def generate_and_print_sample(model, tokenizer, device, start_context):
+    """
+    Generates and prints a sample of text from the model.
+
+    Args:
+        model (nn.Module): The model to use for generation.
+        tokenizer: The tokenizer for encoding and decoding text.
+        device (torch.device): The device to run the generation on.
+        start_context (str): The initial text to seed the generation.
+    """
     model.eval()
     context_size = model.pos_emb.weight.shape[0]
     encoded = text_to_token_ids(start_context, tokenizer).to(device)
@@ -119,12 +186,34 @@ def generate_and_print_sample(model, tokenizer, device, start_context):
 
 
 def assign(left, right):
+    """
+    Assigns the values of the `right` tensor to the `left` tensor.
+
+    This function is used to load pre-trained weights into the model.
+
+    Args:
+        left (torch.Tensor): The tensor to be assigned to.
+        right (torch.Tensor or np.ndarray): The tensor whose values are to be assigned.
+
+    Returns:
+        torch.nn.Parameter: A new parameter with the assigned values.
+
+    Raises:
+        ValueError: If the shapes of the left and right tensors do not match.
+    """
     if left.shape != right.shape:
         raise ValueError(f"Shape mismatch. Left: {left.shape}, Right: {right.shape}")
     return torch.nn.Parameter(torch.tensor(right))
 
 
 def load_weights_into_gpt(gpt, params):
+    """
+    Loads pre-trained GPT-2 weights into a GPTModel instance.
+
+    Args:
+        gpt (GPTModel): The GPT model instance to load the weights into.
+        params (dict): A dictionary containing the pre-trained weights.
+    """
     gpt.pos_emb.weight = assign(gpt.pos_emb.weight, params['wpe'])
     gpt.tok_emb.weight = assign(gpt.tok_emb.weight, params['wte'])
 
@@ -186,17 +275,49 @@ def load_weights_into_gpt(gpt, params):
 
 
 def text_to_token_ids(text, tokenizer):
+    """
+    Converts a text string to a tensor of token IDs.
+
+    Args:
+        text (str): The input text.
+        tokenizer: The tokenizer to use.
+
+    Returns:
+        torch.Tensor: A tensor of token IDs with a batch dimension.
+    """
     encoded = tokenizer.encode(text, allowed_special={"<|endoftext|>"})
     encoded_tensor = torch.tensor(encoded).unsqueeze(0)  # add batch dimension
     return encoded_tensor
 
 
 def token_ids_to_text(token_ids, tokenizer):
+    """
+    Converts a tensor of token IDs to a text string.
+
+    Args:
+        token_ids (torch.Tensor): A tensor of token IDs.
+        tokenizer: The tokenizer to use.
+
+    Returns:
+        str: The decoded text.
+    """
     flat = token_ids.squeeze(0)  # remove batch dimension
     return tokenizer.decode(flat.tolist())
 
 
 def calc_loss_batch(input_batch, target_batch, model, device):
+    """
+    Calculates the cross-entropy loss for a single batch.
+
+    Args:
+        input_batch (torch.Tensor): The input batch of token IDs.
+        target_batch (torch.Tensor): The target batch of token IDs.
+        model (nn.Module): The model to use for calculating logits.
+        device (torch.device): The device to perform the calculation on.
+
+    Returns:
+        torch.Tensor: The calculated loss for the batch.
+    """
     input_batch, target_batch = input_batch.to(device), target_batch.to(device)
     logits = model(input_batch)
     loss = torch.nn.functional.cross_entropy(logits.flatten(0, 1), target_batch.flatten())
@@ -204,6 +325,19 @@ def calc_loss_batch(input_batch, target_batch, model, device):
 
 
 def calc_loss_loader(data_loader, model, device, num_batches=None):
+    """
+    Calculates the average loss over a DataLoader.
+
+    Args:
+        data_loader (DataLoader): The DataLoader to iterate over.
+        model (nn.Module): The model to use for calculating loss.
+        device (torch.device): The device to perform the calculation on.
+        num_batches (int, optional): The number of batches to use for the
+            calculation. If None, all batches are used. Defaults to None.
+
+    Returns:
+        float: The average loss over the specified number of batches.
+    """
     total_loss = 0.
     if len(data_loader) == 0:
         return float("nan")
@@ -223,6 +357,15 @@ def calc_loss_loader(data_loader, model, device, num_batches=None):
 
 
 def plot_losses(epochs_seen, tokens_seen, train_losses, val_losses):
+    """
+    Plots the training and validation losses against epochs and tokens seen.
+
+    Args:
+        epochs_seen (list): A list of epoch numbers.
+        tokens_seen (list): A list of the number of tokens seen at each point.
+        train_losses (list): A list of training losses.
+        val_losses (list): A list of validation losses.
+    """
     fig, ax1 = plt.subplots(figsize=(5, 3))
 
     # Plot training and validation loss against epochs
@@ -244,6 +387,20 @@ def plot_losses(epochs_seen, tokens_seen, train_losses, val_losses):
 
 
 def download_and_load_gpt2(model_size, models_dir):
+    """
+    Downloads the specified GPT-2 model and loads its weights and settings.
+
+    Args:
+        model_size (str): The size of the GPT-2 model to download
+            (e.g., "124M").
+        models_dir (str): The directory to save the downloaded model files.
+
+    Returns:
+        (dict, dict): A tuple containing the model settings and parameters.
+
+    Raises:
+        ValueError: If the specified model size is not valid.
+    """
     import tensorflow as tf
 
     # Validate model size
@@ -278,6 +435,15 @@ def download_and_load_gpt2(model_size, models_dir):
 
 
 def download_file(url, destination, backup_url=None):
+    """
+    Downloads a file from a URL with a progress bar, with an optional backup URL.
+
+    Args:
+        url (str): The primary URL to download the file from.
+        destination (str): The local path to save the file.
+        backup_url (str, optional): A backup URL to try if the primary URL
+            fails. Defaults to None.
+    """
     def _attempt_download(download_url):
         with urllib.request.urlopen(download_url) as response:
             # Get the total file size from headers, defaulting to 0 if not present
@@ -329,6 +495,17 @@ def download_file(url, destination, backup_url=None):
 
 
 def load_gpt2_params_from_tf_ckpt(ckpt_path, settings):
+    """
+    Loads GPT-2 parameters from a TensorFlow checkpoint.
+
+    Args:
+        ckpt_path (str): The path to the TensorFlow checkpoint.
+        settings (dict): A dictionary containing model settings, including the
+            number of layers (`n_layer`).
+
+    Returns:
+        dict: A dictionary containing the loaded model parameters.
+    """
     import tensorflow as tf
 
     # Initialize parameters dictionary with empty blocks for each layer

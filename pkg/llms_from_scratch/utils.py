@@ -84,6 +84,30 @@ def _extract_defs_and_classes_from_code(src):
 
 
 def import_definitions_from_notebook(nb_dir_or_path, notebook_name=None, *, extra_globals=None):
+    """
+    Imports function and class definitions from a Jupyter notebook.
+
+    This function reads a Jupyter notebook, extracts all import statements,
+    function definitions, and class definitions, and executes them in a new
+    module object. This allows for using code from a notebook as if it were
+    a regular Python module.
+
+    Args:
+        nb_dir_or_path (str or Path): The path to the notebook file or the
+            directory containing it.
+        notebook_name (str, optional): The name of the notebook file. Required if
+            `nb_dir_or_path` is a directory. Defaults to None.
+        extra_globals (dict, optional): A dictionary of extra global variables
+            to be added to the module's namespace before execution.
+            Defaults to None.
+
+    Returns:
+        types.ModuleType: A new module object containing the imported definitions
+            from the notebook.
+
+    Raises:
+        FileNotFoundError: If the notebook file cannot be found.
+    """
     nb_path = Path(nb_dir_or_path)
     if notebook_name is not None:
         nb_file = nb_path / notebook_name if nb_path.is_dir() else nb_path
@@ -126,7 +150,24 @@ def import_definitions_from_notebook(nb_dir_or_path, notebook_name=None, *, extr
     return mod
 
 def download_file(url, out_dir="."):
-    """Simple file download utility for tests."""
+    """
+    Downloads a file from a URL to a specified directory.
+
+    This function downloads a file from a given URL and saves it to the specified
+    output directory. If the file already exists in the destination, the download
+    is skipped.
+
+    Args:
+        url (str): The URL of the file to download.
+        out_dir (str, optional): The directory to save the downloaded file in.
+            Defaults to ".".
+
+    Returns:
+        Path: The path to the downloaded file.
+
+    Raises:
+        RuntimeError: If the file fails to download.
+    """
     from pathlib import Path
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)

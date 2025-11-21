@@ -52,13 +52,35 @@ LLAMA32_CONFIG_3B = {
 
 
 class Llama3Model(nn.Module):
+    """
+    A Llama-3-like model with Key-Value (KV) caching support.
+
+    This model is an adaptation of the Llama3Model, modified to include a KV
+    cache for efficient, sequential text generation.
+
+    Attributes:
+        tok_emb (nn.Embedding): The token embedding layer.
+        trf_blocks (nn.ModuleList): A list of transformer blocks.
+        final_norm (nn.RMSNorm): The final RMS normalization layer.
+        out_head (nn.Linear): The output linear layer.
+        cos (torch.Tensor): The precomputed cosine values for RoPE.
+        sin (torch.Tensor): The precomputed sine values for RoPE.
+        cfg (dict): The model configuration dictionary.
+        current_pos (int): The current position in the sequence for KV caching.
+    """
     def __init__(self, cfg):
+        """
+        Initializes the Llama3Model with KV caching support.
+
+        Args:
+            cfg (dict): A configuration dictionary containing model parameters.
+        """
         super().__init__()
 
         # Main model parameters
         self.tok_emb = nn.Embedding(cfg["vocab_size"], cfg["emb_dim"], dtype=cfg["dtype"])
 
-        self.trf_blocks = nn.ModuleList(  # ModuleList since Sequential can only accept one input, and we need `x, mask, cos, sin`
+        self.trf_blocks = nn.ModuleList(
             [TransformerBlock(cfg) for _ in range(cfg["n_layers"])]
         )
 
@@ -78,6 +100,17 @@ class Llama3Model(nn.Module):
         self.current_pos = 0  # Track current position in KV cache
 
     def forward(self, in_idx, cache=None):
+        """
+        Performs the forward pass of the Llama-3 model with KV caching.
+
+        Args:
+            in_idx (torch.Tensor): The input tensor of token indices.
+            cache (KVCache, optional): An object to store and retrieve the KV
+                cache for each layer. Defaults to None.
+
+        Returns:
+            torch.Tensor: The output logits over the vocabulary.
+        """
         tok_embeds = self.tok_emb(in_idx)
         x = tok_embeds
 
@@ -90,11 +123,10 @@ class Llama3Model(nn.Module):
                 torch.ones(pos_end, pos_end, device=x.device, dtype=torch.bool), diagonal=1
             )[pos_start:pos_end, :pos_end]
         else:
-            pos_start = 0  # Not strictly necessary but helps torch.compile
+            pos_start = 0
             mask = torch.triu(
                 torch.ones(num_tokens, num_tokens, device=x.device, dtype=torch.bool), diagonal=1
             )
-        # Shape (1, 1, num_tokens, num_tokens) to broadcast across batch and heads
         mask = mask[None, None, :, :]
 
         for i, block in enumerate(self.trf_blocks):
@@ -110,11 +142,27 @@ class Llama3Model(nn.Module):
         return logits
 
     def reset_kv_cache(self):
+        """Resets the Key-Value cache by resetting the current position."""
         self.current_pos = 0
 
 
 class TransformerBlock(nn.Module):
+    """
+    A Transformer block for the Llama-3 model, adapted for KV caching.
+
+    Attributes:
+        att (GroupedQueryAttention): The grouped-query attention module.
+        ff (FeedForward): The feed-forward network module.
+        norm1 (nn.RMSNorm): The first RMS normalization layer.
+        norm2 (nn.RMSNorm): The second RMS normalization layer.
+    """
     def __init__(self, cfg):
+        """
+        Initializes the TransformerBlock.
+
+        Args:
+            cfg (dict): A configuration dictionary containing model parameters.
+        """
         super().__init__()
         self.att = GroupedQueryAttention(
             d_in=cfg["emb_dim"],
@@ -128,29 +176,67 @@ class TransformerBlock(nn.Module):
         self.norm2 = nn.RMSNorm(cfg["emb_dim"], eps=1e-5, dtype=cfg["dtype"])
 
     def forward(self, x, mask, cos, sin, start_pos=0, cache=None):
-        # Shortcut connection for attention block
+        """
+        Performs the forward pass of the transformer block with KV caching.
+
+        Args:
+            x (torch.Tensor): The input tensor.
+            mask (torch.Tensor): The causal attention mask.
+            cos (torch.Tensor): The cosine values for RoPE.
+            sin (torch.Tensor): The sine values for RoPE.
+            start_pos (int, optional): The starting position for caching.
+            cache (tuple, optional): The KV cache from the previous step.
+
+        Returns:
+            (torch.Tensor, tuple): A tuple containing the output tensor and the
+            updated KV cache.
+        """
         shortcut = x
         x = self.norm1(x)
-        x, next_cache = self.att(x, mask, cos, sin, start_pos=start_pos, cache=cache)  # Shape [batch_size, num_tokens, emb_size]
-        x = x + shortcut  # Add the original input back
+        x, next_cache = self.att(x, mask, cos, sin, start_pos=start_pos, cache=cache)
+        x = x + shortcut
 
-        # Shortcut connection for feed-forward block
         shortcut = x
         x = self.norm2(x)
         x = self.ff(x)
-        x = x + shortcut  # Add the original input back
+        x = x + shortcut
 
         return x, next_cache
 
 
 class FeedForward(nn.Module):
+    """
+    The feed-forward network for the Llama-3 transformer block (with KV caching).
+
+    This module uses SwiGLU activation.
+
+    Attributes:
+        fc1 (nn.Linear): The first linear layer.
+        fc2 (nn.Linear): The second linear layer (for the gate).
+        fc3 (nn.Linear): The third linear layer (the output projection).
+    """
     def __init__(self, cfg):
+        """
+        Initializes the FeedForward network.
+
+        Args:
+            cfg (dict): A configuration dictionary containing model parameters.
+        """
         super().__init__()
         self.fc1 = nn.Linear(cfg["emb_dim"], cfg["hidden_dim"], dtype=cfg["dtype"], bias=False)
         self.fc2 = nn.Linear(cfg["emb_dim"], cfg["hidden_dim"], dtype=cfg["dtype"], bias=False)
         self.fc3 = nn.Linear(cfg["hidden_dim"], cfg["emb_dim"], dtype=cfg["dtype"], bias=False)
 
     def forward(self, x):
+        """
+        Performs the forward pass of the feed-forward network.
+
+        Args:
+            x (torch.Tensor): The input tensor.
+
+        Returns:
+            torch.Tensor: The output tensor.
+        """
         x_fc1 = self.fc1(x)
         x_fc2 = self.fc2(x)
         x = nn.functional.silu(x_fc1) * x_fc2
@@ -158,9 +244,33 @@ class FeedForward(nn.Module):
 
 
 class GroupedQueryAttention(nn.Module):
+    """
+    A grouped-query attention module with KV caching support.
+
+    Attributes:
+        d_out (int): The output dimension.
+        num_heads (int): The number of query heads.
+        head_dim (int): The dimension of each head.
+        W_key (nn.Linear): The weight matrix for keys.
+        W_value (nn.Linear): The weight matrix for values.
+        num_kv_groups (int): The number of key-value head groups.
+        group_size (int): The number of query heads per key-value group.
+        W_query (nn.Linear): The weight matrix for queries.
+        out_proj (nn.Linear): The output projection layer.
+    """
     def __init__(
             self, d_in, d_out, num_heads, num_kv_groups, dtype=None
     ):
+        """
+        Initializes the GroupedQueryAttention module.
+
+        Args:
+            d_in (int): The input dimension.
+            d_out (int): The output dimension.
+            num_heads (int): The number of query heads.
+            num_kv_groups (int): The number of key-value head groups.
+            dtype (torch.dtype, optional): The data type for the weights.
+        """
         super().__init__()
         assert d_out % num_heads == 0, "d_out must be divisible by num_heads"
         assert num_heads % num_kv_groups == 0, "num_heads must be divisible by num_kv_groups"
@@ -178,19 +288,31 @@ class GroupedQueryAttention(nn.Module):
         self.out_proj = nn.Linear(d_out, d_out, bias=False, dtype=dtype)
 
     def forward(self, x, mask, cos, sin, start_pos=0, cache=None):
+        """
+        Performs the forward pass of the grouped-query attention with KV caching.
+
+        Args:
+            x (torch.Tensor): The input tensor.
+            mask (torch.Tensor): The causal attention mask.
+            cos (torch.Tensor): The cosine values for RoPE.
+            sin (torch.Tensor): The sine values for RoPE.
+            start_pos (int, optional): The starting position for caching.
+            cache (tuple, optional): The KV cache from the previous step.
+
+        Returns:
+            (torch.Tensor, tuple): A tuple containing the output context vector
+            and the updated KV cache.
+        """
         b, num_tokens, _ = x.shape
 
-        # Apply projections
-        queries = self.W_query(x)  # (b, num_tokens, num_heads * head_dim)
-        keys = self.W_key(x)       # (b, num_tokens, num_kv_groups * head_dim)
-        values = self.W_value(x)   # (b, num_tokens, num_kv_groups * head_dim)
+        queries = self.W_query(x)
+        keys = self.W_key(x)
+        values = self.W_value(x)
 
-        # Reshape
         queries = queries.view(b, num_tokens, self.num_heads, self.head_dim).transpose(1, 2)
         keys_new = keys.view(b, num_tokens, self.num_kv_groups, self.head_dim).transpose(1, 2)
         values_new = values.view(b, num_tokens, self.num_kv_groups, self.head_dim).transpose(1, 2)
 
-        # Apply RoPE
         queries = apply_rope(queries, cos, sin, offset=start_pos)
         keys_new = apply_rope(keys_new, cos, sin, offset=start_pos)
 
@@ -200,80 +322,57 @@ class GroupedQueryAttention(nn.Module):
             values = torch.cat([prev_v, values_new], dim=2)
             next_cache = (keys, values)
         else:
-            start_pos = 0  # reset RoPE
             keys, values = keys_new, values_new
             next_cache = (keys, values)
 
-        # Expand keys and values to match the number of heads
-        # Shape: (b, num_heads, num_tokens, head_dim)
-        keys = keys.repeat_interleave(self.group_size, dim=1)  # Shape: (b, num_heads, num_tokens, head_dim)
-        values = values.repeat_interleave(self.group_size, dim=1)  # Shape: (b, num_heads, num_tokens, head_dim)
-        # For example, before repeat_interleave along dim=1 (query groups):
-        #   [K1, K2]
-        # After repeat_interleave (each query group is repeated group_size times):
-        #   [K1, K1, K2, K2]
-        # If we used regular repeat instead of repeat_interleave, we'd get:
-        #   [K1, K2, K1, K2]
+        keys = keys.repeat_interleave(self.group_size, dim=1)
+        values = values.repeat_interleave(self.group_size, dim=1)
 
-        # Compute scaled dot-product attention (aka self-attention) with a causal mask
-        # Shape: (b, num_heads, num_tokens, num_tokens)
-        attn_scores = queries @ keys.transpose(2, 3)  # Dot product for each head
-
-        # Use the mask to fill attention scores
+        attn_scores = queries @ keys.transpose(2, 3)
         attn_scores = attn_scores.masked_fill(mask, -torch.inf)
-
         attn_weights = torch.softmax(attn_scores / keys.shape[-1]**0.5, dim=-1)
-        assert keys.shape[-1] == self.head_dim
 
-        # Shape: (b, num_tokens, num_heads, head_dim)
         context_vec = (attn_weights @ values).transpose(1, 2)
-
-        # Combine heads, where self.d_out = self.num_heads * self.head_dim
         context_vec = context_vec.reshape(b, num_tokens, self.d_out)
-        context_vec = self.out_proj(context_vec)  # optional projection
+        context_vec = self.out_proj(context_vec)
 
         return context_vec, next_cache
 
 
 def compute_rope_params(head_dim, theta_base=10_000, context_length=4096, freq_config=None, dtype=torch.float32):
+    """
+    Computes the Rotary Positional Embedding (RoPE) parameters.
+
+    Args:
+        head_dim (int): The dimension of each attention head.
+        theta_base (float, optional): The base for the theta calculation.
+        context_length (int, optional): The maximum context length.
+        freq_config (dict, optional): A dictionary for frequency scaling.
+        dtype (torch.dtype, optional): The data type for the parameters.
+
+    Returns:
+        (torch.Tensor, torch.Tensor): A tuple containing the cosine and sine parameters.
+    """
     assert head_dim % 2 == 0, "Embedding dimension must be even"
 
-    # Compute the inverse frequencies
     inv_freq = 1.0 / (theta_base ** (torch.arange(0, head_dim, 2, dtype=dtype)[: (head_dim // 2)].float() / head_dim))
 
-    # Frequency adjustments
     if freq_config is not None:
         low_freq_wavelen = freq_config["original_context_length"] / freq_config["low_freq_factor"]
         high_freq_wavelen = freq_config["original_context_length"] / freq_config["high_freq_factor"]
-
         wavelen = 2 * torch.pi / inv_freq
-
-        inv_freq_llama = torch.where(
-            wavelen > low_freq_wavelen, inv_freq / freq_config["factor"], inv_freq
-        )
-
+        inv_freq_llama = torch.where(wavelen > low_freq_wavelen, inv_freq / freq_config["factor"], inv_freq)
         smooth_factor = (freq_config["original_context_length"] / wavelen - freq_config["low_freq_factor"]) / (
             freq_config["high_freq_factor"] - freq_config["low_freq_factor"]
         )
-
-        smoothed_inv_freq = (
-            (1 - smooth_factor) * (inv_freq / freq_config["factor"]) + smooth_factor * inv_freq
-        )
-
+        smoothed_inv_freq = ((1 - smooth_factor) * (inv_freq / freq_config["factor"]) + smooth_factor * inv_freq)
         is_medium_freq = (wavelen <= low_freq_wavelen) & (wavelen >= high_freq_wavelen)
         inv_freq_llama = torch.where(is_medium_freq, smoothed_inv_freq, inv_freq_llama)
         inv_freq = inv_freq_llama
 
-    # Generate position indices
     positions = torch.arange(context_length, dtype=dtype)
-
-    # Compute the angles
-    angles = positions[:, None] * inv_freq[None, :]  # Shape: (context_length, head_dim // 2)
-
-    # Expand angles to match the head_dim
-    angles = torch.cat([angles, angles], dim=1)  # Shape: (context_length, head_dim)
-
-    # Precompute sine and cosine
+    angles = positions[:, None] * inv_freq[None, :]
+    angles = torch.cat([angles, angles], dim=1)
     cos = torch.cos(angles)
     sin = torch.sin(angles)
 

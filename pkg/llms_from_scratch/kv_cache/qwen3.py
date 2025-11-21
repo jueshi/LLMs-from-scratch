@@ -17,19 +17,38 @@ import torch.nn as nn
 
 
 class Qwen3Model(nn.Module):
+    """
+    A Qwen-3-like model with Key-Value (KV) caching support.
+
+    This model is an adaptation of the Qwen3Model, modified to include a KV
+    cache for efficient, sequential text generation.
+
+    Attributes:
+        tok_emb (nn.Embedding): The token embedding layer.
+        trf_blocks (nn.ModuleList): A list of transformer blocks.
+        final_norm (RMSNorm): The final root mean square normalization layer.
+        out_head (nn.Linear): The output linear layer.
+        cos (torch.Tensor): The precomputed cosine values for RoPE.
+        sin (torch.Tensor): The precomputed sine values for RoPE.
+        cfg (dict): The model configuration dictionary.
+        current_pos (int): The current position in the sequence for KV caching.
+    """
     def __init__(self, cfg):
+        """
+        Initializes the Qwen3Model with KV caching support.
+
+        Args:
+            cfg (dict): A configuration dictionary containing model parameters.
+        """
         super().__init__()
 
-        # Main model parameters
         self.tok_emb = nn.Embedding(cfg["vocab_size"], cfg["emb_dim"], dtype=cfg["dtype"])
-
-        self.trf_blocks = nn.ModuleList(  # ModuleList since Sequential can only accept one input, and we need `x, mask, cos, sin`
+        self.trf_blocks = nn.ModuleList(
             [TransformerBlock(cfg) for _ in range(cfg["n_layers"])]
         )
         self.final_norm = RMSNorm(cfg["emb_dim"])
         self.out_head = nn.Linear(cfg["emb_dim"], cfg["vocab_size"], bias=False, dtype=cfg["dtype"])
 
-        # Reusable utilities
         if cfg["head_dim"] is None:
             head_dim = cfg["emb_dim"] // cfg["n_heads"]
         else:
@@ -42,10 +61,20 @@ class Qwen3Model(nn.Module):
         self.register_buffer("cos", cos, persistent=False)
         self.register_buffer("sin", sin, persistent=False)
         self.cfg = cfg
-        self.current_pos = 0  # Track current position in KV cache
+        self.current_pos = 0
 
     def forward(self, in_idx, cache=None):
-        # Forward pass
+        """
+        Performs the forward pass of the Qwen-3 model with KV caching.
+
+        Args:
+            in_idx (torch.Tensor): The input tensor of token indices.
+            cache (KVCache, optional): An object to store and retrieve the KV
+                cache for each layer. Defaults to None.
+
+        Returns:
+            torch.Tensor: The output logits over the vocabulary.
+        """
         tok_embeds = self.tok_emb(in_idx)
         x = tok_embeds
 
@@ -58,11 +87,10 @@ class Qwen3Model(nn.Module):
                 torch.ones(pos_end, pos_end, device=x.device, dtype=torch.bool), diagonal=1
             )[pos_start:pos_end, :pos_end]
         else:
-            pos_start = 0  # Not strictly necessary but helps torch.compile
+            pos_start = 0
             mask = torch.triu(
                 torch.ones(num_tokens, num_tokens, device=x.device, dtype=torch.bool), diagonal=1
             )
-        # Shape (1, 1, num_tokens, num_tokens) to broadcast across batch and heads
         mask = mask[None, None, :, :]
 
         for i, block in enumerate(self.trf_blocks):
@@ -78,11 +106,27 @@ class Qwen3Model(nn.Module):
         return logits
 
     def reset_kv_cache(self):
+        """Resets the Key-Value cache by resetting the current position."""
         self.current_pos = 0
 
 
 class TransformerBlock(nn.Module):
+    """
+    A Transformer block for the Qwen-3 model, adapted for KV caching.
+
+    Attributes:
+        att (GroupedQueryAttention): The grouped-query attention module.
+        ff (nn.Module): The feed-forward network (either FeedForward or MoEFeedForward).
+        norm1 (RMSNorm): The first RMS normalization layer.
+        norm2 (RMSNorm): The second RMS normalization layer.
+    """
     def __init__(self, cfg):
+        """
+        Initializes the TransformerBlock.
+
+        Args:
+            cfg (dict): A configuration dictionary containing model parameters.
+        """
         super().__init__()
         self.att = GroupedQueryAttention(
             d_in=cfg["emb_dim"],
@@ -100,29 +144,67 @@ class TransformerBlock(nn.Module):
         self.norm2 = RMSNorm(cfg["emb_dim"], eps=1e-6)
 
     def forward(self, x, mask, cos, sin, start_pos=0, cache=None):
-        # Shortcut connection for attention block
+        """
+        Performs the forward pass of the transformer block with KV caching.
+
+        Args:
+            x (torch.Tensor): The input tensor.
+            mask (torch.Tensor): The causal attention mask.
+            cos (torch.Tensor): The cosine values for RoPE.
+            sin (torch.Tensor): The sine values for RoPE.
+            start_pos (int, optional): The starting position for caching.
+            cache (tuple, optional): The KV cache from the previous step.
+
+        Returns:
+            (torch.Tensor, tuple): A tuple containing the output tensor and the
+            updated KV cache.
+        """
         shortcut = x
         x = self.norm1(x)
-        x, next_cache = self.att(x, mask, cos, sin, start_pos=start_pos, cache=cache)  # Shape [batch_size, num_tokens, emb_size]
-        x = x + shortcut  # Add the original input back
+        x, next_cache = self.att(x, mask, cos, sin, start_pos=start_pos, cache=cache)
+        x = x + shortcut
 
-        # Shortcut connection for feed-forward block
         shortcut = x
         x = self.norm2(x)
         x = self.ff(x)
-        x = x + shortcut  # Add the original input back
+        x = x + shortcut
 
         return x, next_cache
 
 
 class FeedForward(nn.Module):
+    """
+    The feed-forward network for the Qwen-3 transformer block.
+
+    This module uses SwiGLU activation.
+
+    Attributes:
+        fc1 (nn.Linear): The first linear layer.
+        fc2 (nn.Linear): The second linear layer (for the gate).
+        fc3 (nn.Linear): The third linear layer (the output projection).
+    """
     def __init__(self, cfg):
+        """
+        Initializes the FeedForward network.
+
+        Args:
+            cfg (dict): A configuration dictionary containing model parameters.
+        """
         super().__init__()
         self.fc1 = nn.Linear(cfg["emb_dim"], cfg["hidden_dim"], dtype=cfg["dtype"], bias=False)
         self.fc2 = nn.Linear(cfg["emb_dim"], cfg["hidden_dim"], dtype=cfg["dtype"], bias=False)
         self.fc3 = nn.Linear(cfg["hidden_dim"], cfg["emb_dim"], dtype=cfg["dtype"], bias=False)
 
     def forward(self, x):
+        """
+        Performs the forward pass of the feed-forward network.
+
+        Args:
+            x (torch.Tensor): The input tensor.
+
+        Returns:
+            torch.Tensor: The output tensor.
+        """
         x_fc1 = self.fc1(x)
         x_fc2 = self.fc2(x)
         x = nn.functional.silu(x_fc1) * x_fc2
@@ -130,7 +212,25 @@ class FeedForward(nn.Module):
 
 
 class MoEFeedForward(nn.Module):
+    """
+    A Mixture of Experts (MoE) feed-forward network with KV caching support.
+
+    Attributes:
+        num_experts_per_tok (int): The number of experts to use for each token.
+        num_experts (int): The total number of experts.
+        emb_dim (int): The embedding dimension.
+        gate (nn.Linear): The gating network that determines expert weights.
+        fc1 (nn.ModuleList): List of the first linear layers for each expert.
+        fc2 (nn.ModuleList): List of the second linear layers for each expert.
+        fc3 (nn.ModuleList): List of the third linear layers for each expert.
+    """
     def __init__(self, cfg):
+        """
+        Initializes the MoEFeedForward network.
+
+        Args:
+            cfg (dict): A configuration dictionary containing MoE parameters.
+        """
         super().__init__()
         self.num_experts_per_tok = cfg["num_experts_per_tok"]
         self.num_experts = cfg["num_experts"]
@@ -145,7 +245,16 @@ class MoEFeedForward(nn.Module):
                                   for _ in range(cfg["num_experts"])])
 
     def forward(self, x):
-        scores = self.gate(x)  # (b, seq_len, num_experts)
+        """
+        Performs the forward pass of the MoE feed-forward network.
+
+        Args:
+            x (torch.Tensor): The input tensor.
+
+        Returns:
+            torch.Tensor: The output tensor.
+        """
+        scores = self.gate(x)
         topk_scores, topk_indices = torch.topk(scores, self.num_experts_per_tok, dim=-1)
         topk_probs = torch.softmax(topk_scores, dim=-1)
 
@@ -183,9 +292,36 @@ class MoEFeedForward(nn.Module):
 
 
 class GroupedQueryAttention(nn.Module):
+    """
+    A grouped-query attention module for Qwen-3 with KV caching.
+
+    Attributes:
+        num_heads (int): The number of query heads.
+        num_kv_groups (int): The number of key-value head groups.
+        group_size (int): The number of query heads per key-value group.
+        head_dim (int): The dimension of each head.
+        d_out (int): The output dimension.
+        W_query (nn.Linear): The weight matrix for queries.
+        W_key (nn.Linear): The weight matrix for keys.
+        W_value (nn.Linear): The weight matrix for values.
+        out_proj (nn.Linear): The output projection layer.
+        q_norm (RMSNorm, optional): Normalization for queries.
+        k_norm (RMSNorm, optional): Normalization for keys.
+    """
     def __init__(
         self, d_in, num_heads, num_kv_groups, head_dim=None, qk_norm=False, dtype=None
     ):
+        """
+        Initializes the GroupedQueryAttention module.
+
+        Args:
+            d_in (int): The input dimension.
+            num_heads (int): The number of query heads.
+            num_kv_groups (int): The number of key-value head groups.
+            head_dim (int, optional): The dimension of each head.
+            qk_norm (bool, optional): Whether to apply normalization to queries and keys.
+            dtype (torch.dtype, optional): The data type for the weights.
+        """
         super().__init__()
         assert num_heads % num_kv_groups == 0, "num_heads must be divisible by num_kv_groups"
 
@@ -213,25 +349,36 @@ class GroupedQueryAttention(nn.Module):
             self.q_norm = self.k_norm = None
 
     def forward(self, x, mask, cos, sin, start_pos=0, cache=None):
+        """
+        Performs the forward pass of the grouped-query attention with KV caching.
+
+        Args:
+            x (torch.Tensor): The input tensor.
+            mask (torch.Tensor): The causal attention mask.
+            cos (torch.Tensor): The cosine values for RoPE.
+            sin (torch.Tensor): The sine values for RoPE.
+            start_pos (int, optional): The starting position for caching.
+            cache (tuple, optional): The KV cache from the previous step.
+
+        Returns:
+            (torch.Tensor, tuple): A tuple containing the output context vector
+            and the updated KV cache.
+        """
         b, num_tokens, _ = x.shape
 
-        # Apply projections
-        queries = self.W_query(x)  # (b, num_tokens, num_heads * head_dim)
-        keys = self.W_key(x)       # (b, num_tokens, num_kv_groups * head_dim)
-        values = self.W_value(x)   # (b, num_tokens, num_kv_groups * head_dim)
+        queries = self.W_query(x)
+        keys = self.W_key(x)
+        values = self.W_value(x)
 
-        # Reshape
         queries = queries.view(b, num_tokens, self.num_heads, self.head_dim).transpose(1, 2)
         keys_new = keys.view(b, num_tokens, self.num_kv_groups, self.head_dim).transpose(1, 2)
         values_new = values.view(b, num_tokens, self.num_kv_groups, self.head_dim).transpose(1, 2)
 
-        # Optional normalization
         if self.q_norm:
             queries = self.q_norm(queries)
         if self.k_norm:
             keys_new = self.k_norm(keys_new)
 
-        # Apply RoPE
         queries = apply_rope(queries, cos, sin, offset=start_pos)
         keys_new = apply_rope(keys_new, cos, sin, offset=start_pos)
 
@@ -241,15 +388,12 @@ class GroupedQueryAttention(nn.Module):
             values = torch.cat([prev_v, values_new], dim=2)
             next_cache = (keys, values)
         else:
-            start_pos = 0  # reset RoPE
             keys, values = keys_new, values_new
             next_cache = (keys, values)
 
-        # Expand K and V to match number of heads
         keys = keys.repeat_interleave(self.group_size, dim=1)
         values = values.repeat_interleave(self.group_size, dim=1)
 
-        # Attention
         attn_scores = queries @ keys.transpose(2, 3)
         attn_scores = attn_scores.masked_fill(mask, -torch.inf)
         attn_weights = torch.softmax(attn_scores / self.head_dim**0.5, dim=-1)
@@ -259,21 +403,24 @@ class GroupedQueryAttention(nn.Module):
 
 
 def compute_rope_params(head_dim, theta_base=10_000, context_length=4096, dtype=torch.float32):
+    """
+    Computes the Rotary Positional Embedding (RoPE) parameters.
+
+    Args:
+        head_dim (int): The dimension of each attention head.
+        theta_base (float, optional): The base for the theta calculation.
+        context_length (int, optional): The maximum context length.
+        dtype (torch.dtype, optional): The data type for the parameters.
+
+    Returns:
+        (torch.Tensor, torch.Tensor): A tuple containing the cosine and sine parameters.
+    """
     assert head_dim % 2 == 0, "Embedding dimension must be even"
 
-    # Compute the inverse frequencies
     inv_freq = 1.0 / (theta_base ** (torch.arange(0, head_dim, 2, dtype=dtype)[: (head_dim // 2)].float() / head_dim))
-
-    # Generate position indices
     positions = torch.arange(context_length, dtype=dtype)
-
-    # Compute the angles
-    angles = positions[:, None] * inv_freq[None, :]  # Shape: (context_length, head_dim // 2)
-
-    # Expand angles to match the head_dim
-    angles = torch.cat([angles, angles], dim=1)  # Shape: (context_length, head_dim)
-
-    # Precompute sine and cosine
+    angles = positions[:, None] * inv_freq[None, :]
+    angles = torch.cat([angles, angles], dim=1)
     cos = torch.cos(angles)
     sin = torch.sin(angles)
 
@@ -281,28 +428,49 @@ def compute_rope_params(head_dim, theta_base=10_000, context_length=4096, dtype=
 
 
 def apply_rope(x, cos, sin, offset=0):
-    # x: (batch_size, num_heads, seq_len, head_dim)
+    """
+    Applies Rotary Positional Embedding (RoPE) to the input tensor with an offset.
+
+    Args:
+        x (torch.Tensor): The input tensor.
+        cos (torch.Tensor): The precomputed cosine values.
+        sin (torch.Tensor): The precomputed sine values.
+        offset (int, optional): The starting position offset for RoPE.
+
+    Returns:
+        torch.Tensor: The tensor with RoPE applied.
+    """
     batch_size, num_heads, seq_len, head_dim = x.shape
     assert head_dim % 2 == 0, "Head dimension must be even"
-
-    # Split x into first half and second half
-    x1 = x[..., : head_dim // 2]  # First half
-    x2 = x[..., head_dim // 2:]  # Second half
-
-    # Adjust sin and cos shapes
-    cos = cos[offset:offset + seq_len, :].unsqueeze(0).unsqueeze(0)  # Shape: (1, 1, seq_len, head_dim)
+    x1 = x[..., : head_dim // 2]
+    x2 = x[..., head_dim // 2:]
+    cos = cos[offset:offset + seq_len, :].unsqueeze(0).unsqueeze(0)
     sin = sin[offset:offset + seq_len, :].unsqueeze(0).unsqueeze(0)
-
-    # Apply the rotary transformation
     rotated = torch.cat((-x2, x1), dim=-1)
     x_rotated = (x * cos) + (rotated * sin)
-
-    # It's ok to use lower-precision after applying cos and sin rotation
     return x_rotated.to(dtype=x.dtype)
 
 
 class RMSNorm(nn.Module):
+    """
+    A Root Mean Square Normalization module.
+
+    Attributes:
+        eps (float): A small value added for numerical stability.
+        qwen3_compatible (bool): Flag for Qwen-3 compatibility mode.
+        scale (nn.Parameter): The learnable scale parameter.
+        shift (nn.Parameter, optional): The learnable shift parameter.
+    """
     def __init__(self, emb_dim, eps=1e-6, bias=False, qwen3_compatible=True):
+        """
+        Initializes the RMSNorm module.
+
+        Args:
+            emb_dim (int): The embedding dimension.
+            eps (float, optional): A small value for numerical stability.
+            bias (bool, optional): Whether to include a learnable shift parameter.
+            qwen3_compatible (bool, optional): Whether to use Qwen-3 compatibility mode.
+        """
         super().__init__()
         self.eps = eps
         self.qwen3_compatible = qwen3_compatible
@@ -310,6 +478,15 @@ class RMSNorm(nn.Module):
         self.shift = nn.Parameter(torch.zeros(emb_dim)) if bias else None
 
     def forward(self, x):
+        """
+        Performs the forward pass of the RMS Normalization.
+
+        Args:
+            x (torch.Tensor): The input tensor.
+
+        Returns:
+            torch.Tensor: The normalized tensor.
+        """
         input_dtype = x.dtype
 
         if self.qwen3_compatible:
